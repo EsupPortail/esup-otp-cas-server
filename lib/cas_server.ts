@@ -1,24 +1,22 @@
-import querystring from "querystring";
+import * as querystring from "querystring";
 import express from 'express'
+import type { NextFunction, Request, Response } from 'express'
+// express-session type augmentation
+import session from "express-session";
+import type { SessionData } from "express-session";
 import range from "ip-range-check";
 
-import * as cond_no_otp from "./cond_no_otp.js";
-import * as h from "./helpers.js"
-import conf from "../conf.js";
-
-/** @typedef {{ uid: string, raw_response: string }} v2_response */
-/** @typedef {{ uid: string, service: string, v2_response?: v2_response, date: number, validated_otp: boolean, sessionID: string, addServiceHashtoPath: boolean }} ticket_info */
-
-/** @typedef {{}} empty_session */
-/** @typedef {{ uid: string, validated_uid: Date, ticket_for_SLO: string, ticket_to_v2_response: Object.<string, v2_response> }} session_but_not_validated (ticket consumed) */
-/** @typedef {{ uid: string, validated_uid: Date, ticket_for_SLO: string, attrs?: Object.<string, string[]>, validated_FranceConnect_AND_password?: true, validated_otp: Date, long_term_otp: boolean }} session_validated */
+import * as cond_no_otp from "./cond_no_otp.ts";
+import * as h from "./helpers.ts"
+import conf from "../conf.ts";
+import type { my_session, MyRequest, req_allowed_conds, SessionsCollection, ticket_info, v2_response } from "../types.ts";
+import type { CasValidateRequest, LoginRequest } from "../types.ts";
+import { Collection } from "mongodb";
 
 
 export const hooks = {
-    /** @type ((req, ticket_info: ticket_info) => void)[] */
-    before_save_allowed_ticket: [],
-    /** @type ((req, ticket_info: ticket_info, ticket: string, service: string) => Promise<void>)[] */
-    after_validate_ticket: [],
+    before_save_allowed_ticket: [] as ((req: LoginRequest, ticket_info: ticket_info) => void)[],
+    after_validate_ticket: [] as ((req: CasValidateRequest, ticket_info: ticket_info, ticket: string, service: string) => Promise<void>)[],
 }
 
 const html_remove_ticket_script = `<script>
@@ -29,8 +27,7 @@ const validateErrorXml = `<cas:serviceResponse xmlns:cas='http://www.yale.edu/tp
 </cas:authenticationFailure>
 </cas:serviceResponse>`;
 
-/** @param {string} service */
-const simplify_service_url = (service) => (
+const simplify_service_url = (service: string) => (
     service
         .replace(/(%|%25)3A/g, ':')
         .replace(/(%|%25)2F/g, '/')
@@ -38,25 +35,21 @@ const simplify_service_url = (service) => (
 
 // removing ";jsessionid=..." is not clearly defined in CAS protocol specification, but it is needed!
 // (cf "AbstractServiceFactory.cleanupUrl" in Jasig/Apereo CAS, or DefaultServiceComparator.java in Shibboleth IDP)
-/** @param {string} service */
-const cleanup_service_url = (service) => (
+const cleanup_service_url = (service: string) => (
     service.replace(/;jsession[^?]*/, '')
 )
 
 const is_service_matching = h.is_service_matching
 
-/** @param {string} service */
-const is_service_allowed = (service) => (
+const is_service_allowed = (service: string) => (
     is_service_matching(conf.allowed_services, service)
 )
 
-const remove_query_params = (url) => (
+const remove_query_params = (url: string) => (
     url.replace(/[?].*/, '')
 )
 
-/** @param {{ service: string, renew?: string, ask?: string, ticket?: string, pgtUrl?: string }} query 
- *  @param {(boolean | 'with_query_params')=} addServiceHashtoPath */
-const ourUrl = (query, addServiceHashtoPath) => (
+const ourUrl = (query: { service: string, renew?: string, ask?: string, ticket?: string, pgtUrl?: string }, addServiceHashtoPath?: boolean | 'with_query_params') => (
     // ensure CAS tracks all the tickets
     // By default, Apereo CAS only keeps the latest ticket for each "normalized" service
     // Normalization is : removing the query string and everything after a semi-colon. Cf normalizePath in https://github.com/apereo/cas/blob/6.6.x/core/cas-server-core-tickets-api/src/main/java/org/apereo/cas/ticket/DefaultServiceTicketSessionTrackingPolicy.java
@@ -66,37 +59,26 @@ const ourUrl = (query, addServiceHashtoPath) => (
     ) : '') + '?' + querystring.stringify(query)
 )
 
-/**
- * @param {String} uri without starting "/"
- * @param {{}} [opts={}] { method:'POST' } 
- */
-function fetchApi(uri, opts = {}) {
+function fetchApi(uri: string, opts: RequestInit = {}) {
     return fetch(conf.api_url_internal + uri, {
         headers: { Authorization: "Bearer " + conf.api_password },
         ...opts,
     })
 }
 
-/**
- * @param {String} path
- * @param {import('querystring').ParsedUrlQuery} params
- */
-const fetchFromCas = (path, params) => (
+const fetchFromCas = (path: string, params: querystring.ParsedUrlQuery) => (
     fetch(conf.cas_server_validating_password_base_url_internal + path + "?" + querystring.stringify(params), { 
         signal: AbortSignal.timeout(conf.ticket_validity_seconds * 1000), // no need to wait for a very slow answer since ticket will be invalid anyway
     })
 )
 
-/** @param {string} uid
-  * @param {string} otp
-  * @returns {Promise<string>} */
-async function verifyOtp(uid, otp) {
+async function verifyOtp(uid: string, otp: string): Promise<string> {
     console.log('verifyOtp', uid, otp)
     const response = await fetchApi('protected/users/' + uid + '/' + otp + '/', {
         method: 'POST',
     })
     const body = await response.text()
-    let infos
+    let infos : { method?: string, code: 'Ok'|'Error'} | undefined
     try {
         infos = JSON.parse(body)
     } catch (err) {
@@ -109,11 +91,7 @@ async function verifyOtp(uid, otp) {
     throw "Problème technique, veuillez ré-essayer plus tard."
 }
 
-/** @param {string} service
-  * @param {string} ticket
-  * @param {boolean} addServiceHashtoPath
-  * @returns {Promise<{ uid: string, raw_response: string}>} */
-async function casv1_validate_ticket(service, ticket, addServiceHashtoPath) {
+async function casv1_validate_ticket(service: string, ticket: string, addServiceHashtoPath: boolean | 'with_query_params'): Promise<{ uid: string, raw_response: string}> {
     const params = { service: ourUrl({ service }, addServiceHashtoPath) + '&auth_checked', ticket }
     const response = await fetchFromCas('/validate', params)
     if (response.ok) {
@@ -124,12 +102,7 @@ async function casv1_validate_ticket(service, ticket, addServiceHashtoPath) {
     }
     throw { msg: "Problème technique, veuillez ré-essayer plus tard." }
 }
-/** @param {string} service
-  * @param {string} ticket
-  * @param {boolean} addServiceHashtoPath
-  * @param {string=} pgtUrl
-  * @returns {Promise<v2_response>} */
-async function casv2_validate_ticket(service, ticket, addServiceHashtoPath, pgtUrl) {
+async function casv2_validate_ticket(service: string, ticket: string, addServiceHashtoPath: boolean | 'with_query_params', pgtUrl?: string): Promise<v2_response> {
     const params = { service: ourUrl({ service }, addServiceHashtoPath) + '&auth_checked', ticket, pgtUrl }
     const response = await fetchFromCas('/serviceValidate', params)
     if (response.ok) {
@@ -143,30 +116,27 @@ async function casv2_validate_ticket(service, ticket, addServiceHashtoPath, pgtU
 }
 
 
-/** @param {string} ticket
-  * @param {ticket_info} info */
-const save_allowed_ticket = (sessionStore, ticket, info) => {
+const save_allowed_ticket = (sessionStore: session.Store, ticket: string, info: ticket_info) => {
     if (!ticket) { console.trace(); throw "internal error" }
     //console.log('save_allowed_ticket', ticket, info)
+    // @ts-expect-error
     sessionStore.set(ticket, info, (err) => {
         console.log("storing ticket", ticket, "done")
         if (err) console.error(err)
     })
 }
 
-/** @param {string} sessionID */
-function expire_session_uid(sessionStore, sessionID) {
+function expire_session_uid(sessionStore: session.Store, sessionID: string) {
     sessionStore.get(sessionID, (err, session) => {
         if (err) {
             console.error(err)
         } else {
-            sessionStore.set(sessionID, { ...session, validated_uid: new Date(0) })
+            sessionStore.set(sessionID, { ...session, validated_uid: new Date(0) } as SessionData)
         }
     })
 }
 
-/** @param {string} ticket */
-async function expire_session_uid_from_ticket(sessionStore, mongo_collection, ticket) {
+async function expire_session_uid_from_ticket(sessionStore: session.Store, mongo_collection: SessionsCollection, ticket: string) {
     try {
         const entry = await mongo_collection.findOne({ "session.ticket_for_SLO": ticket })
         console.log("logoutRequest ticket_info", entry)
@@ -181,7 +151,7 @@ async function expire_session_uid_from_ticket(sessionStore, mongo_collection, ti
     }
 }
 
-const sessionStore_get = (sessionStore, id) => (
+const sessionStore_get = (sessionStore: session.Store, id: string) => (
     new Promise((resolve, reject) => {
         sessionStore.get(id, (err, info) => {
             if (err) {
@@ -194,11 +164,8 @@ const sessionStore_get = (sessionStore, id) => (
     })
 )
 
-/** @param {string} service
-  * @param {string} ticket
-  * @returns {Promise<ticket_info>} */
-const get_allowed_ticket = async (sessionStore, service, ticket) => {
-    const info = await sessionStore_get(sessionStore, ticket)
+const get_allowed_ticket = async (sessionStore: session.Store, service: string, ticket: string) => {
+    const info = await sessionStore_get(sessionStore, ticket) as ticket_info
 
     if (!info) {
     } else {
@@ -218,20 +185,14 @@ const get_allowed_ticket = async (sessionStore, service, ticket) => {
     }
 }
 
-/**
- * @param {string} method 
- */
-function set_validated_otp(req, method) {
+function set_validated_otp(req: LoginRequest, method: string) {
     h.my_log(req, 'valid OTP', { method })
     req.session.validated_otp = new Date()
     // will set session storage validity
     req.session.cookie.maxAge = conf.otp_validity_seconds * 1000
 }
 
-/** @param {session_but_not_validated & session_validated} session
-  * @param {string} service
-  * @param {string} ticket */
-async function get_logged_user_in_session(req, session, service, ticket, addServiceHashtoPath) {
+async function get_logged_user_in_session(req: LoginRequest, session: my_session, service: string, ticket: string, addServiceHashtoPath: boolean | 'with_query_params') {
     const v2_response = await casv2_validate_ticket(service, ticket, addServiceHashtoPath);
     console.log("used ticket", ticket, "to know the logged user ", v2_response.uid, ". Saving ticket and response ");
 
@@ -250,7 +211,7 @@ async function get_logged_user_in_session(req, session, service, ticket, addServ
     if (v2_response.raw_response.includes('<cas:first_clientName>FranceConnect</cas:first_clientName>')) {
         session.validated_FranceConnect_AND_password = true
     }
-    const get_attr_values = (attr) => (
+    const get_attr_values = (attr: string) => (
         [...v2_response.raw_response.matchAll(new RegExp(`<cas:${attr}>(.*)<\/cas:${attr}>`, 'g'))].map(m => m[1])
     )
     // allow conf.no_otp / conf.no_otp.if_not_activated_for_user_and to decide based on user attrs
@@ -260,7 +221,7 @@ async function get_logged_user_in_session(req, session, service, ticket, addServ
     )
     
     const amrs = get_attr_values('amr')
-    let details = {}
+    let details = {} as { validated_otp_via_FC: boolean }
     if (amrs?.includes('mfa')) {
         set_validated_otp(req, 'franceconnect_mfa')
         details.validated_otp_via_FC = true
@@ -276,10 +237,7 @@ async function get_logged_user_in_session(req, session, service, ticket, addServ
     return details
 }
 
-/** @param {string} uid
-  * @param {string} ticket
-  * @param {string} error */
-async function login_page(res, uid, ticket, error, params) {
+async function login_page(res: Response, uid: string, ticket: string, error: string, params: { validated_otp_too_old?: false | { validity_seconds: number } }) {
     res.render('login.ejs', {
         error,
         ticket,
@@ -292,19 +250,16 @@ async function login_page(res, uid, ticket, error, params) {
     })
 }
 
-/** @param {string} ticket */
-function rememberMe_page(res, ticket) {
+function rememberMe_page(res: Response, ticket: string) {
     res.render('rememberMe.ejs', { ticket })
 }
 
-/** @param {string} service
-  * @param {boolean=} gateway */
-function require_a_ticket(res, service, gateway) {
+function require_a_ticket(res: Response, service: string, gateway?: boolean) {
     const redirectURL = conf.cas_server_validating_password_base_url_public + '/login?service=' + encodeURIComponent(ourUrl({ service }, true) + '&auth_checked') + (gateway ? '&gateway=true' : '');
     res.redirect(redirectURL);
 }
 
-const shouldAddServiceHashtoPath = (req) => {
+const shouldAddServiceHashtoPath = (req: LoginRequest) => {
     const m = req.path.match(/login-(\w+)/)
     if (m) {
         return h.md5(req.query.service) === m[1] ? 'with_query_params' : true
@@ -314,16 +269,14 @@ const shouldAddServiceHashtoPath = (req) => {
 }
 
 
-/** @param {string} ticket 
-  * @param {boolean} consumed_ticket */
-function onLoginSuccess(req, res, ticket, consumed_ticket) {
+function onLoginSuccess(req: LoginRequest, res: Response, ticket: string, consumed_ticket: boolean) {
     const service = req.query.service
 
     // NB: we remove the whole "ticket_to_v2_response" from session.
     // If parallel logins
     // - the first will consume v2_response
     // - the next one will have to use a new ticket
-    const v2_response = ticket && h.getAndDelete(req.session, 'ticket_to_v2_response')?.[ticket]
+    const v2_response: v2_response = ticket && h.getAndDelete(req.session, 'ticket_to_v2_response')?.[ticket]
     if (ticket && consumed_ticket && !v2_response) {
         if (!is_service_matching(conf.proxy_cas_services, service)) {
             console.log("there were parallel logins. ticket", ticket, consumed_ticket, "is forgotten, will require a new one")
@@ -332,9 +285,9 @@ function onLoginSuccess(req, res, ticket, consumed_ticket) {
     }
 
     if (!ticket) {
-        return require_a_ticket(res, service, req.query.gateway);
+        return require_a_ticket(res, service, Boolean(req.query.gateway));
     }
-    let ticket_info = { 
+    let ticket_info: ticket_info = { 
         uid: req.session.uid, service,
         // if we already validated this ticket, use it
         v2_response,
@@ -355,8 +308,7 @@ function onLoginSuccess(req, res, ticket, consumed_ticket) {
     }
 }
 
-/** @param {casv1_validate_ticket | casv2_validate_ticket} cas_validate_ticket */
-async function validate_ticket(req, cas_validate_ticket) {
+async function validate_ticket(req: CasValidateRequest, cas_validate_ticket: typeof casv1_validate_ticket | typeof casv2_validate_ticket) {
     const ticket = req.query.ticket;
     const service = cleanup_service_url(req.query.service); // we must simplify service URL before comparison & before sending to cas_server_validating_password (because it will be encoded => not ignored)
     if (req.query.pgtUrl && !is_service_matching(conf.proxy_cas_services, service)) {
@@ -386,43 +338,31 @@ async function validate_ticket(req, cas_validate_ticket) {
 }
 
 // to remove with Express v5, see https://stackoverflow.com/a/38083802/3005203
-const handle_error = (callback) => async (req, res, _next) => {
+const handle_error = <T extends Request>(callback: (req: T, res: Response) => Promise<unknown>) => async (req: Request, res: Response, _next: NextFunction) => {
     try {
-        await callback(req, res)
+        await callback(req as T, res)
     } catch (err) {
         console.error(err)
         res.send("err")
     }
 }
 
-const throw_ = e => { throw e }
+const throw_ = (e: any) => { throw e }
 
-/** @typedef {{ if_IP_in?: string[]}} req_allowed_conds */
-/**
- * @param {req_allowed_conds} conds 
- * @param {string} cond_name
- */
-const is_req_allowed_ = (req, conds, cond_name) => (
+const is_req_allowed_ = (req: MyRequest, conds: req_allowed_conds, cond_name: string) => (
     conds.if_IP_in ? (
         conds.if_IP_in && range(req.ip, conds.if_IP_in)
     ) : throw_(`badly configured "${cond_name}"`)
 )
-/** 
- * @param {'allow_api_req' | 'allow_back_channel_single_logout'} cond_name
- */
-const is_req_allowed = (req, cond_name) => (
+const is_req_allowed = (req: MyRequest, cond_name: 'allow_api_req' | 'allow_back_channel_single_logout') => (
     is_req_allowed_(req, conf[cond_name], cond_name)
 )
 
-function check_api_req_allowed(req) {
+function check_api_req_allowed(req: MyRequest) {
     if (!is_req_allowed(req, 'allow_api_req')) throw "API not allowed " + req.ip
 }
 
-/**
- * @param {Date} validated_otp 
- * @param {string} service 
- */
-function is_validated_otp_too_old(validated_otp, service) {
+function is_validated_otp_too_old(validated_otp: Date | undefined, service: string) {
     if (validated_otp) {
         const validity_seconds = Math.min(...conf.max_otp_validity_per_service.filter(e => h.is_service_matching(e, service)).map(e => e.validity_seconds))
         if (validity_seconds !== Infinity) {
@@ -434,7 +374,7 @@ function is_validated_otp_too_old(validated_otp, service) {
 }
 
 
-function get_valid_uid(session) {
+function get_valid_uid(session: my_session) {
     if (session.uid && h.seconds_since(+session.validated_uid) > conf.uid_validity_seconds) {
         console.log("must check uid has not changed", session.uid, ": issued", session.validated_uid)
         return undefined
@@ -442,9 +382,9 @@ function get_valid_uid(session) {
     return session.uid
 }
 
-let last_attempts = {}
+let last_attempts: Record<string, number[]> = {}
 const throttle_time_window = 2 /*minutes*/ * 60
-function may_throttle(uid) {
+function may_throttle(uid: string) {
     let now = Date.now()
     let attempts = last_attempts[uid] ?? []
     // only keep recent attempts
@@ -459,7 +399,7 @@ function may_throttle(uid) {
 export function routing() {
     let router = express.Router();
 
-    router.use(function (req, res, next) {
+    router.use(function (req: LoginRequest | CasValidateRequest, res: Response, next: NextFunction) {
         if (req.query.service) {
             // weird comparison from Jasig/Apereo CAS (*) will not work after we encode app service.
             // => simplify what we can to avoid some issues (eg: shib-auth-cas uses a different "entityId" encoding at login and serviceValidate, when using option "shibcas.entityIdLocation=embed")
@@ -470,9 +410,9 @@ export function routing() {
         res.header('Cache-Control', 'private, no-cache, no-store');
         
         next()
-    })
+    } as any)
 
-    router.get('/login*', handle_error(async function(req, res) {
+    router.get('/login*', handle_error(async function(req: LoginRequest, res: Response) {
         if (!req.session.cookie.originalMaxAge) {
             // increase validity, the default ttl is the one for saved tickets
             req.session.cookie.maxAge = conf.otp_validity_seconds * 1000
@@ -481,7 +421,7 @@ export function routing() {
         const ticket = req.query.ticket
         const service = req.query.service
         let consumed_ticket = false
-        let details
+        let details : { validated_otp_via_FC: boolean } | undefined
         if (service && !is_service_allowed(service)) {
             h.my_log(req, "service is not allowed (cf conf.allowed_services)")
             return res.send("Application non autorisée à utiliser CAS")
@@ -532,7 +472,7 @@ export function routing() {
         }
     }))
 
-    router.post('/login*', handle_error(function(req, res) {
+    router.post('/login*', handle_error(async function(req: any, res) {
         if (req.body.logoutRequest) {
             if (is_req_allowed(req, 'allow_back_channel_single_logout')) {
                 if (is_service_allowed(req.query.service)) { // sanity check
@@ -585,7 +525,7 @@ export function routing() {
         }
     }))
     
-    router.get('/validate', handle_error(async function (req, res) {
+    router.get('/validate', handle_error(async function (req: CasValidateRequest, res) {
         try {
             const ticket_info = await validate_ticket(req, casv1_validate_ticket);
             res.send("yes\n" + ticket_info.uid + "\n")
@@ -595,7 +535,7 @@ export function routing() {
         }
     }))
 
-    const serviceValidate = async function (req, res) {
+    const serviceValidate = async function (req: CasValidateRequest, res: Response) {
         res.header('Content-Type', 'application/xml; charset=UTF-8')
         try {
             const ticket_info = await validate_ticket(req, casv2_validate_ticket);
@@ -608,7 +548,7 @@ export function routing() {
     router.get('/serviceValidate', handle_error(serviceValidate))
     router.get('/p3/serviceValidate', handle_error(serviceValidate))
 
-    router.get('/proxyValidate', handle_error(async function (req, res) {
+    router.get('/proxyValidate', handle_error(async function (req: CasValidateRequest, res) {
         if (req.query.ticket?.match(/^PT-/)) {
             // proxy unchanged request to cas_server_validating_password
             res.header('Content-Type', 'application/xml; charset=UTF-8')
@@ -618,13 +558,13 @@ export function routing() {
         }
     }))
 
-    router.get('/proxy', handle_error(async function (req, res) {
+    router.get('/proxy', handle_error(async function (req: CasValidateRequest, res) {
         // proxy unchanged request to cas_server_validating_password
         res.header('Content-Type', 'application/xml; charset=UTF-8')
         res.send(await (await fetchFromCas('/proxy', req.query)).text())
     }))
 
-    router.get('/logout', handle_error(async function (req, res) {
+    router.get('/logout', handle_error(async function (req: MyRequest<{ remove_session?: string }>, res) {
         if ("remove_session" in req.query) {
             h.my_log(req, "logout")
             req?.session?.destroy(_ => {})
@@ -636,12 +576,12 @@ export function routing() {
         }
     }))
 
-    router.get('/session', handle_error(async function (req, res) {
+    router.get('/session', handle_error(async function (req: MyRequest, res) {
         res.render('session.ejs', { session: h.pick(req.session, "validated_otp") })
     }))
 
     // logout all user sessions
-    router.delete('/api/ssoSessions', handle_error(async function (req, res) {
+    router.delete('/api/ssoSessions', handle_error(async function (req: MyRequest<{ username: string }>, res) {
         check_api_req_allowed(req)
         if (!req.query.username) throw "missing query param 'username' to logout"
         res.send(await req.mongo_collection.deleteMany({ "session.uid": req.query.username }))

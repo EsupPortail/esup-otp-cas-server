@@ -1,4 +1,6 @@
-export default {
+import type { Conf } from "./types.ts"
+
+const conf: Conf = {
     our_base_url: "https://cas.univ.fr/mfa",
     cas_server_validating_password_base_url_public: "https://cas.univ.fr/cas",
     cas_server_validating_password_base_url_internal: "https://cas.univ.fr/cas",
@@ -68,3 +70,5 @@ export default {
         //},
     }
 }
+
+export default conf

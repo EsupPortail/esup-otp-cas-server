@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
-import conf from "./conf.js";
-import { compute_no_otp_conds } from "./lib/cond_no_otp.js";
-import { my_log_if_ticket, my_log } from "./lib/helpers.js"
+import type { Request } from "express";
+import conf from "./conf.ts";
+import { compute_no_otp_conds } from "./lib/cond_no_otp.ts";
+import { my_log } from "./lib/helpers.ts"
 
-async function test_otp_needed(service, uid, activated) {
-    const req = { query: { service }, session: { uid }, get() { return "" } }
+async function test_otp_needed(service: string, uid: string, activated: string) {
+    // @ts-expect-error
+    const req: MyRequest = { query: { service }, session: { uid }, get() { return "" } }
     let ret = await compute_no_otp_conds(req, conf.no_otp)
     if (ret) {
         my_log(req, 'no OTP', { reason: ret.reason })
@@ -36,6 +38,7 @@ function usage() {
 const [,,cmd, ...args] = process.argv
 if (cmd === 'test_otp_needed') {
     if (args.length !== 3) usage()
+    // @ts-expect-error
     test_otp_needed(...args).catch(err => console.error(err))
 } else {
     console.error(`unknown cmd ${cmd}`)

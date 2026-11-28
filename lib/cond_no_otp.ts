@@ -1,13 +1,10 @@
 import range from "ip-range-check";
-import * as h from "./helpers.js"
-import conf from "../conf.js";
+import * as h from "./helpers.ts"
+import conf from "../conf.ts";
+import type { Request } from "express";
+import type { conds, LoginRequest } from "../types.ts";
 
-/** @typedef {{ if_IP_in?: string[], if?: (req) => Promise<boolean|'suggestActivatingOtp'>, if_any?: ((req) => Promise<boolean|'suggestActivatingOtp'>)[], if_service?: h.service_tests, if_not_service?: h.service_tests }} conds */
-
-/** @template {conds} T 
-  * @param {T} conds
-  * @returns {Promise<false | { ret: true|'suggestActivatingOtp', reason: string }>} */
-export async function compute_no_otp_conds(req, conds) {
+export async function compute_no_otp_conds(req: LoginRequest, conds: conds): Promise<false | { ret: true|'suggestActivatingOtp', reason: string }> {
     if (conds.if_IP_in) {
         if (range(req.ip, conds.if_IP_in)) {
             return { ret: true, reason: "conds.if_IP_in"} 
@@ -42,8 +39,7 @@ export async function compute_no_otp_conds(req, conds) {
     return false
 }
 
-/** @param {string} uid */
-async function otp_not_activated(uid) {
+async function otp_not_activated(uid: string) {
     const url = conf.api_url_internal + '/users/'+ uid +'/' + h.get_hash(conf.api_users_secret, uid)
     const response = await fetch(url)
     if (response.ok) {
@@ -58,7 +54,7 @@ async function otp_not_activated(uid) {
     throw "Problème technique, veuillez ré-essayer plus tard."
 }    
 
-export async function no_otp(req) {
+export async function no_otp(req: LoginRequest) {
     let ret = await compute_no_otp_conds(req, conf.no_otp)
     if (ret) {
         h.my_log_if_ticket(req, 'no OTP', { reason: ret.reason })

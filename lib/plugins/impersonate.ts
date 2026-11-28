@@ -1,7 +1,7 @@
-import conf from "../../conf.js";
-import { hooks } from "../cas_server.js";
+import conf from "../../conf.ts";
+import { hooks } from "../cas_server.ts";
 
-async function allowImpersonate(service, user) {
+async function allowImpersonate(service: string, user: string) {
     const url = conf.plugins.impersonate.canImpersonateUrl + "?uid=" + encodeURIComponent(user) + "&service=" + encodeURIComponent(service)
     try {
         const resp = await fetch(url)

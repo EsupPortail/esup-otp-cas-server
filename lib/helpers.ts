@@ -1,40 +1,39 @@
-import crypto from 'crypto';
+import * as crypto from 'crypto';
+import type { Request } from 'express';
+// @ts-ignore
 import parse_user_agent from 'parse-user-agent';
+import type { CasValidateRequest, LoginRequest, MyRequest, service_tests } from '../types.ts';
 
 
-/** @param {number} date */
-export const seconds_since = (date) => (Date.now() - date) / 1000
+export const seconds_since = (date: number) => (Date.now() - date) / 1000
 
-function raw_hash(algo, data) {
+function raw_hash(algo: 'SHA256'|'MD5', data: string) {
     const hash = crypto.createHash(algo);
     hash.update(data)
     return hash.digest('hex')
 }
 
-/** @param {string} data */
-export function md5(data) {
+export function md5(data: string) {
     return raw_hash('MD5', data)
 }
 
-/** @param {String} uid */
-export function get_hash(api_users_secret, uid) {
+export function get_hash(api_users_secret: string, uid: string) {
     const d = new Date();
     const present_salt = d.getUTCDate()+d.getUTCHours().toString();
     //console.log("present-salt for", uid, ":", present_salt);
     return raw_hash('SHA256', raw_hash('MD5', api_users_secret) + uid+present_salt);  
 }
 
-/** @type {<T extends object, K extends keyof T>(object: T, key: K) => T[K]} */
-export function getAndDelete(o, key) {
+export function getAndDelete<T extends object, K extends keyof T>(o: T, key: K) {
     const val = o[key]
     delete o[key]
     // @ts-ignore
     return val
 }
 
-/** @type {<T extends object, K extends keyof T>(object: T, ...paths: Array<K>) => Pick<T, K>} */
-export function pick(o, ...keys) {
-    let r = {}
+export function pick<T extends object, K extends keyof T>(o: T, ...keys: Array<K>) {
+    // @ts-expect-error
+    let r: Pick<T, K> = {}
     for (const key of keys) {
         // @ts-ignore
         if (o[key]) r[key] = o[key]
@@ -43,26 +42,22 @@ export function pick(o, ...keys) {
     return r
 }
 
-/** @param {string[]} domains_and_hostnames
-  * @param {string} hostname */
- const matches_domains_and_hostnames = (domains_and_hostnames, hostname) => (
+ const matches_domains_and_hostnames = (domains_and_hostnames: string[], hostname: string) => (
     domains_and_hostnames.some(domain_or_hostname => (
         hostname === domain_or_hostname || hostname.endsWith("." + domain_or_hostname)
     ))
 )
 
-/** @typedef {{ regexp?: string | RegExp, domains_and_hostnames?: string[] }} service_tests */
 
-/** @param {service_tests} service_tests
-  * @param {string} service */
-export const is_service_matching = (service_tests, service) => Boolean(
+
+export const is_service_matching = (service_tests: service_tests, service: string) => Boolean(
     service_tests.regexp && service.match(service_tests.regexp) ||
     service_tests.domains_and_hostnames && matches_domains_and_hostnames(service_tests.domains_and_hostnames, new URL(service).hostname)
 )
 
-export function decodeEntities(encodedString) {
+export function decodeEntities(encodedString: string) {
     const translate_re = /&(apos|quot|amp|lt|gt);/g;
-    const translate = { apos: "'", quot: '"', amp : "&", lt  : "<", gt  : ">" };
+    const translate: Record<any, string> = { apos: "'", quot: '"', amp : "&", lt  : "<", gt  : ">" };
     return encodedString
         .replace(translate_re, (_, entity) => (
             translate[entity]
@@ -71,7 +66,7 @@ export function decodeEntities(encodedString) {
         ));
 }
 
-export async function esupUserApps_canAccess(conf_esupUserApps, uid, app) {
+export async function esupUserApps_canAccess(conf_esupUserApps: { url: string }, uid: string, app: string) {
     console.log("checking canAccess", uid, app)
     const response = await fetch(conf_esupUserApps.url + '/canAccess?' + new URLSearchParams({ uid, app }).toString())
     if (response.ok) return true
@@ -80,25 +75,19 @@ export async function esupUserApps_canAccess(conf_esupUserApps, uid, app) {
     throw "esupUserApps_canAccess failed"
 }
 
-/**
- * @param {string} msg 
- * @param {Object.<string, any> =} details 
- */
-export function my_log(req_for_context, msg, details) {
+export function my_log(req_for_context: MyRequest, msg: string, details?: Record<string, any>) {
     const req = req_for_context
     let ua = req?.get('User-Agent')
     if (ua) ua = parse_user_agent(ua)?.clean_ua
-    console.log(JSON.stringify({ msg, ip: req.ip, sessionID: req.sessionID, uid: req.session.uid, service: req.query.service, ...(details || {}), ua }))    
+    // @ts-expect-error
+    const service = req.query.service
+    console.log(JSON.stringify({ msg, ip: req.ip, sessionID: req.sessionID, uid: req.session.uid, service, ...(details || {}), ua }))    
 }
 
-/**
- * @param {string} msg 
- * @param {Object.<string, any> =} details 
- */
-export function my_log_if_ticket(req, msg, details) {
+export function my_log_if_ticket(req: LoginRequest, msg: string, details?: Record<string, any>) {
     if (req.query.ticket) my_log(req, msg, details)
 }
 
-export const setTimeoutPromise = (time) => (
+export const setTimeoutPromise = (time: number) => (
     new Promise((resolve, _) => setTimeout(resolve, time))
 );
