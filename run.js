@@ -57,7 +57,7 @@ for (const plugin in conf.plugins) {
     await import(`./lib/plugins/${plugin}.js`)
 }
 
-const port = process.env.PORT || conf.port || '3001'
+const port = +process.env.PORT || conf.port || 3001
 console.log('Starting on port ' + port);
 let server = app.listen(port, process.env.IP);
 
