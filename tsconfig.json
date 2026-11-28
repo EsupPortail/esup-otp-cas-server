@@ -1,8 +1,16 @@
 {
-    "compilerOptions": {
-        "extends": "@tsconfig/node24/tsconfig.json",
-        "checkJs": true,
-        "allowJs": true
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "strictNullChecks": false,
 
-    }
+    "types" : [
+        "body-parser", "express", "mongodb", "node"
+    ],
+    "target": "es2018",
+    "esModuleInterop": true,
+    "module": "node20"
+  }
 }

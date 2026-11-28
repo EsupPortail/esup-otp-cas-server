@@ -1,4 +1,4 @@
-import { hooks } from "../cas_server.js";
+import { hooks } from "../cas_server.ts";
 
 hooks.after_validate_ticket.push(async (_req, ticket_info, _ticket, _service) => {
     if (ticket_info.validated_otp && ticket_info.v2_response) {

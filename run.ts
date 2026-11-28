@@ -3,12 +3,13 @@
 import express from 'express'
 import bodyParser from 'body-parser';
 import session from "express-session";
-import { MongoClient } from 'mongodb'
+import { Collection, MongoClient } from 'mongodb'
 import MongoStore from 'connect-mongo'
-import conf from "./conf.js";
-import * as cas_server from "./lib/cas_server.js";
+import conf from "./conf.ts";
+import * as cas_server from "./lib/cas_server.ts";
+import type { MyRequest, SessionsCollection } from './types.ts';
 
-function throw_(e) { throw e }
+function throw_(e: any) { throw e }
 const app = express();
 
 if (conf.trust_proxy) app.set('trust proxy', conf.trust_proxy)
@@ -19,8 +20,8 @@ app.use(base_path + '/javascripts/jquery', express.static(import.meta.dirname + 
 
 app.use(bodyParser.urlencoded({ extended: false }));
 
-let mongo_collection
-let _mongo_client
+let mongo_collection: SessionsCollection
+let _mongo_client: MongoClient
 const mongo_client = async () => {
     const client = _mongo_client = await MongoClient.connect(conf.session_store.mongoUrl)
     mongo_collection = client.db().collection('sessions')
@@ -29,7 +30,7 @@ const mongo_client = async () => {
     return client
 }
 app.use((req, _res, next) => {
-    req.mongo_collection = mongo_collection
+    (req as MyRequest).mongo_collection = mongo_collection
     next()
 })
 
@@ -54,7 +55,7 @@ app.set("view engine", "ejs");
 app.use(base_path, cas_server.routing());
 
 for (const plugin in conf.plugins) {
-    await import(`./lib/plugins/${plugin}.js`)
+    await import(`./lib/plugins/${plugin}.ts`)
 }
 
 const port = +process.env.PORT || conf.port || 3001
