@@ -1,0 +1,20 @@
+// in etc/cas/services/service.json
+{
+  "@class" : "org.apereo.cas.services.CasRegisteredService",
+  "serviceId" : "^https://esup-otp-manager[.]univ-paris1[.]fr$",
+  "name" : "Esup OTP Manager",
+  "id" : 57,
+  "description" : "Esup OTP Manager Paris 1 Panthéon-Sorbonne",
+  "evaluationOrder" : 57,
+  "matchingStrategy": {
+    "@class": "org.apereo.cas.services.OtpInsensitiveFullRegexRegisteredServiceMatchingStrategy"
+  },
+  "usernameAttributeProvider" : {
+    "@class" : "org.apereo.cas.services.PrincipalAttributeRegisteredServiceUsernameProvider",
+    "usernameAttribute" : "uid"
+  },
+  "attributeReleasePolicy" : {
+    "@class" : "org.apereo.cas.services.ReturnAllowedAttributeReleasePolicy",
+    "allowedAttributes" : [ "java.util.ArrayList", [ "uid", "displayName", "sn", "givenName", "mail", "eduPersonAffiliation", "memberOf", "labeledURI", "first_clientName" ] ]
+  }
+}
